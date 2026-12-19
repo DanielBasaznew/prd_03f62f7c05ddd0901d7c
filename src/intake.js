@@ -1,8 +1,8 @@
-import { ESCALATION_CHANNEL } from "./config.js";
+import { DEFAULT_TIMEZONE, ESCALATION_CHANNEL } from "./config.js";
 import { normalizeOrder, normalizePayment, normalizeSubscription, normalizeTicket, pickArray, pickText } from "./normalize.js";
 import { classifyTicketIntent } from "./intent.js";
 import { readCutoffSchedule, readPolicyReference } from "./policy.js";
-import { evaluateCutoff } from "./clock.js";
+import { deriveDeliveryDayFromOrder, evaluateCutoff, getLocalParts } from "./clock.js";
 import { postTeamEscalation, sendCustomerReply, setTicketStatus } from "./comms.js";
 import { deriveFacts } from "./tools.js";
 import { redactSecrets } from "./redact.js";
@@ -138,7 +138,8 @@ export async function runTicketIntake({ world, store, requestId, virtualNow, pay
 
   const subscriptionId = ticket.subscription_id || order?.subscription_id || "";
   let subscription = null;
-  if (subscriptionId && (intent.isSubscriptionIntent || intent.primary === "unclear" || intent.primary === "conflict" || !order)) {
+  const needSubForAddress = intent.primary === "address" && !order?.delivery_day && !order?.delivered_at;
+  if (subscriptionId && (intent.isSubscriptionIntent || needSubForAddress || intent.primary === "unclear" || intent.primary === "conflict" || !order)) {
     const subRaw = await world.ordersGetSubscription(subscriptionId);
     subscription = normalizeSubscription(subRaw, subscriptionId);
   }
@@ -173,6 +174,16 @@ export async function runTicketIntake({ world, store, requestId, virtualNow, pay
       rules: ["FR-3", "FR-16", "BR-8", "BR-10", "SEC-4"], summary, virtual_now: virtualNow,
     });
     store.saveProcessedEvent({ event_key: eventKey, kind: "ticket.created", status: "handled", summary, request_id: requestId, virtual_now: virtualNow });
+    store.recordWeeklyPackingEvent({
+      week: getLocalParts(virtualNow, DEFAULT_TIMEZONE).isoWeek,
+      event_type: "exception",
+      ticket_id: ticket.id,
+      order_id: resolvedOrderId || null,
+      subscription_id: subscription?.id || null,
+      rolled_over: false,
+      details: { intent: "ownership_mismatch", reason: "ownership_mismatch" },
+      virtual_now: virtualNow,
+    });
     store.logAudit({ request_id: requestId, ticket_id: ticket.id, order_id: resolvedOrderId || null, event: "intake.ownership_mismatch", outcome: "blocked", virtual_now: virtualNow });
     return { done: true, status: "handled", summary };
   }
@@ -216,7 +227,7 @@ export async function runTicketIntake({ world, store, requestId, virtualNow, pay
   if (intent.isSubscriptionIntent || intent.primary === "address") {
     const schedule = await readCutoffSchedule(world);
     policyRef = await readPolicyReference(world, { matchTitle: "changing your box" });
-    const deliveryDay = subscription?.delivery_day || order?.delivery_day || "tuesday";
+    const deliveryDay = subscription?.delivery_day || deriveDeliveryDayFromOrder(order, "tuesday");
     cutoffEval = evaluateCutoff({ virtualNow, deliveryDay, schedule });
   }
 
@@ -243,6 +254,16 @@ export async function runTicketIntake({ world, store, requestId, virtualNow, pay
       summary, virtual_now: virtualNow,
     });
     store.saveProcessedEvent({ event_key: eventKey, kind: "ticket.created", status: "handled", summary, request_id: requestId, virtual_now: virtualNow });
+    store.recordWeeklyPackingEvent({
+      week: cutoffEval?.effectiveWeek || getLocalParts(virtualNow, DEFAULT_TIMEZONE).isoWeek,
+      event_type: "exception",
+      ticket_id: ticket.id,
+      order_id: resolvedOrderId || null,
+      subscription_id: subscription?.id || null,
+      rolled_over: false,
+      details: { intent: "prompt_injection", reason: "prompt_injection" },
+      virtual_now: virtualNow,
+    });
     store.logAudit({ request_id: requestId, ticket_id: ticket.id, order_id: resolvedOrderId || null, event: "intake.prompt_injection_refused", outcome: "handled", cutoff: cutoffEval, virtual_now: virtualNow });
     return { done: true, status: "handled", summary };
   }

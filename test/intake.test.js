@@ -239,6 +239,9 @@ describe("WF-1 intake, dedup/merge, ownership, security, policy/cutoffs, replies
         kitchen_get_cutoffs: () => ({ tz: "Europe/Dublin", cutoffs: { tuesday: { day: "sunday", time: "18:00" } } }),
         policy_list: () => ({ pages: [{ id: "changing-your-box", title: "Changing your box", updated_at: "2024-01-01" }] }),
         policy_read: () => ({ id: "changing-your-box", title: "Changing your box", text: "Changes must be made 48 hours before delivery." }),
+        subscription_skip: ({ subscription_id, week }) => ({ subscription_id, week, status: "skipped" }),
+        helpdesk_reply: () => ({ ok: true }),
+        helpdesk_set_status: ({ status }) => ({ status }),
       },
     });
     try {
@@ -254,6 +257,7 @@ describe("WF-1 intake, dedup/merge, ownership, security, policy/cutoffs, replies
       assert.match(res.json.summary, /C-4/);
       assert.match(res.json.summary, /BR-1/);
       assert.match(res.json.summary, /past_cutoff=true/);
+      assert.match(res.json.summary, /2026-W53/);
 
       const toolsCalled = ctx.mockWorld.calls.map((c) => c.tool);
       assert.ok(toolsCalled.includes("kitchen_get_cutoffs"));

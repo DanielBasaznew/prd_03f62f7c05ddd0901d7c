@@ -1,9 +1,13 @@
-import { ESCALATION_CHANNEL } from "./config.js";
+import { DEFAULT_TIMEZONE, ESCALATION_CHANNEL } from "./config.js";
 import { pickText } from "./normalize.js";
-import { parseVirtualNow } from "./clock.js";
+import { getLocalParts, parseVirtualNow } from "./clock.js";
 import { postTeamEscalation, sendCustomerReply, setTicketStatus } from "./comms.js";
 import { runTicketIntake } from "./intake.js";
+import { handleBoxChange } from "./box-changes.js";
+import { handleWeeklyPackingReport } from "./packing-report.js";
 import { redactSecrets, truncateText } from "./redact.js";
+
+const BOX_CHANGE_INTENTS = new Set(["skip", "pause", "cancel", "address", "swap"]);
 
 function summarizeRules(rules) {
   return [...new Set(rules)].join(", ");
@@ -68,6 +72,17 @@ async function handleTicketCreated(ctx) {
       virtual_now: virtualNow,
       details: { intent: intent.primary, order_id: order?.id || null },
     });
+    const exceptionWeek = cutoffEval?.effectiveWeek || getLocalParts(virtualNow, DEFAULT_TIMEZONE).isoWeek;
+    store.recordWeeklyPackingEvent({
+      week: exceptionWeek,
+      event_type: "exception",
+      ticket_id: ticket.id,
+      order_id: order?.id || ticket.order_id || null,
+      subscription_id: subscription?.id || null,
+      rolled_over: false,
+      details: { intent: intent.primary, reason: intent.primary },
+      virtual_now: virtualNow,
+    });
     store.logAudit({
       request_id: requestId,
       ticket_id: ticket.id,
@@ -78,6 +93,23 @@ async function handleTicketCreated(ctx) {
       virtual_now: virtualNow,
     });
     return { status: "handled", summary };
+  }
+
+  // WF-2: Box and subscription changes (skip, pause, cancel, address, swap).
+  if (BOX_CHANGE_INTENTS.has(intent.primary)) {
+    return handleBoxChange({
+      world,
+      store,
+      requestId,
+      virtualNow,
+      eventKey,
+      ticket,
+      order,
+      subscription,
+      intent,
+      cutoffEval,
+      policyRef,
+    });
   }
 
   const parts = [
@@ -163,16 +195,8 @@ async function handleRefundSettled({ store, requestId, virtualNow, payload }) {
   return { status: "handled", summary };
 }
 
-async function handlePackingReport({ store, requestId, virtualNow, payload }) {
-  const week = pickText(payload, ["week"]) || "unknown";
-  const eventKey = `schedule.packing_report:${week}`;
-  const prior = store.getProcessedEvent(eventKey);
-  if (prior) return { status: prior.status, summary: prior.summary };
-
-  const summary = truncateText(`Accepted schedule.packing_report for week ${week} (FR-1, NFR-1).`);
-  store.saveProcessedEvent({ event_key: eventKey, kind: "schedule.packing_report", status: "handled", summary, request_id: requestId, virtual_now: virtualNow });
-  store.logAudit({ request_id: requestId, event: "schedule.packing_report.received", outcome: "handled", virtual_now: virtualNow, details: { week } });
-  return { status: "handled", summary };
+async function handlePackingReport(ctx) {
+  return handleWeeklyPackingReport(ctx);
 }
 
 export async function dispatchDelivery({ world, store, requestId, kind, virtualNow, payload }) {

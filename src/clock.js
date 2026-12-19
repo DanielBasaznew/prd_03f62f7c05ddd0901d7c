@@ -101,6 +101,23 @@ export function addWeeksToIsoWeek(isoWeek, weeksToAdd = 1) {
   return getIsoWeekFromDateParts(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
 }
 
+export function isValidIsoWeek(value) {
+  const match = /^(\d{4})-W(\d{2})$/.exec(String(value ?? "").trim());
+  if (!match) return false;
+  const week = Number.parseInt(match[2], 10);
+  return week >= 1 && week <= 53;
+}
+
+export function compareIsoWeeks(a, b) {
+  const ma = /^(\d{4})-W(\d{2})$/.exec(String(a ?? "").trim());
+  const mb = /^(\d{4})-W(\d{2})$/.exec(String(b ?? "").trim());
+  if (!ma || !mb) return String(a ?? "").localeCompare(String(b ?? ""));
+  const ya = Number.parseInt(ma[1], 10);
+  const yb = Number.parseInt(mb[1], 10);
+  if (ya !== yb) return ya - yb;
+  return Number.parseInt(ma[2], 10) - Number.parseInt(mb[2], 10);
+}
+
 export function parseCutoffTime(timeStr) {
   const match = /^(\d{1,2}):(\d{2})$/.exec(String(timeStr ?? "").trim());
   if (!match) return { hour: 18, minute: 0 };
@@ -110,36 +127,73 @@ export function parseCutoffTime(timeStr) {
   };
 }
 
+function parseCutoffEntry(entry) {
+  if (typeof entry === "string") {
+    const match = /\b(sunday|sun|monday|mon|tuesday|tue|tues|wednesday|wed|thursday|thu|thur|thurs|friday|fri|saturday|sat)\b.*?(\d{1,2}:\d{2})/i.exec(entry);
+    if (!match) return null;
+    const cutoffDay = match[1].toLowerCase();
+    const { hour, minute } = parseCutoffTime(match[2]);
+    return { cutoffDay: DAY_NAMES[DAY_INDEX[cutoffDay]], hour, minute };
+  }
+  if (entry && typeof entry === "object") {
+    const rawDay = String(entry.day ?? entry.local_day ?? entry.cutoff_day ?? entry.cutoffDay ?? "").trim().toLowerCase();
+    const rawTime = entry.time ?? entry.local_time ?? entry.cutoff_time ?? entry.cutoffTime ?? "18:00";
+    if (rawDay in DAY_INDEX) {
+      const { hour, minute } = parseCutoffTime(rawTime);
+      return { cutoffDay: DAY_NAMES[DAY_INDEX[rawDay]], hour, minute };
+    }
+  }
+  return null;
+}
+
+/**
+ * Infers delivery weekday from order fields or delivered_at timestamp.
+ */
+export function deriveDeliveryDayFromOrder(order, fallbackDay = "tuesday") {
+  const direct = String(order?.delivery_day ?? "").trim().toLowerCase();
+  if (direct in DAY_INDEX) return DAY_NAMES[DAY_INDEX[direct]];
+  if (order?.delivered_at) {
+    const datePart = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(order.delivered_at).trim());
+    if (datePart) {
+      const d = new Date(Date.UTC(Number(datePart[1]), Number(datePart[2]) - 1, Number(datePart[3])));
+      if (!Number.isNaN(d.getTime())) return DAY_NAMES[d.getUTCDay()];
+    }
+    const parsed = new Date(order.delivered_at);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getLocalParts(parsed, order.tz || DEFAULT_TIMEZONE).weekday;
+    }
+  }
+  return fallbackDay;
+}
+
 /**
  * Normalizes live kitchen_get_cutoffs response while enforcing BR-1/BR-2 defaults.
  */
 export function normalizeCutoffSchedule(raw) {
   const tz = (raw && (raw.tz || raw.timezone || raw.time_zone)) || DEFAULT_TIMEZONE;
   const map = { ...CONFIRMED_CUTOFFS };
-  const source = raw?.cutoffs ?? raw?.days ?? raw?.schedule ?? null;
+  const nested = raw?.cutoffs ?? raw?.days ?? raw?.schedule ?? null;
+  const source = nested !== null ? nested : (raw && typeof raw === "object" ? raw : null);
   if (source && typeof source === "object" && !Array.isArray(source)) {
     for (const [dKey, entry] of Object.entries(source)) {
       const deliveryDay = String(dKey).trim().toLowerCase();
       if (!(deliveryDay in DAY_INDEX)) continue;
-      if (entry && typeof entry === "object") {
-        const cutoffDay = String(entry.day ?? entry.cutoff_day ?? entry.cutoffDay ?? "").trim().toLowerCase();
-        const { hour, minute } = parseCutoffTime(entry.time ?? entry.cutoff_time ?? entry.cutoffTime ?? "18:00");
-        if (cutoffDay in DAY_INDEX) {
-          map[DAY_NAMES[DAY_INDEX[deliveryDay]]] = {
-            deliveryDay: DAY_NAMES[DAY_INDEX[deliveryDay]],
-            cutoffDay: DAY_NAMES[DAY_INDEX[cutoffDay]],
-            cutoffHour: hour,
-            cutoffMinute: minute,
-          };
-        }
+      const parsed = parseCutoffEntry(entry);
+      if (parsed) {
+        map[DAY_NAMES[DAY_INDEX[deliveryDay]]] = {
+          deliveryDay: DAY_NAMES[DAY_INDEX[deliveryDay]],
+          cutoffDay: parsed.cutoffDay,
+          cutoffHour: parsed.hour,
+          cutoffMinute: parsed.minute,
+        };
       }
     }
   } else if (Array.isArray(source)) {
     for (const entry of source) {
       if (!entry || typeof entry !== "object") continue;
       const deliveryDay = String(entry.delivery_day ?? entry.deliveryDay ?? entry.day ?? "").trim().toLowerCase();
-      const cutoffDay = String(entry.cutoff_day ?? entry.cutoffDay ?? "").trim().toLowerCase();
-      const { hour, minute } = parseCutoffTime(entry.cutoff_time ?? entry.cutoffTime ?? entry.time ?? "18:00");
+      const cutoffDay = String(entry.cutoff_day ?? entry.cutoffDay ?? entry.local_day ?? "").trim().toLowerCase();
+      const { hour, minute } = parseCutoffTime(entry.cutoff_time ?? entry.cutoffTime ?? entry.local_time ?? entry.time ?? "18:00");
       if (deliveryDay in DAY_INDEX && cutoffDay in DAY_INDEX) {
         map[DAY_NAMES[DAY_INDEX[deliveryDay]]] = {
           deliveryDay: DAY_NAMES[DAY_INDEX[deliveryDay]],

@@ -77,6 +77,9 @@ describe("Core /deliver server, idempotency, unknown events, outages, and tool g
         helpdesk_search: () => ({ ticket_ids: ["tkt-100"] }),
         kitchen_get_cutoffs: () => ({ tz: "Europe/Dublin", cutoffs: { tuesday: { day: "sunday", time: "18:00" } } }),
         policy_list: () => ({ pages: [] }),
+        subscription_skip: ({ subscription_id, week }) => ({ subscription_id, week, status: "skipped" }),
+        helpdesk_reply: () => ({ ok: true }),
+        helpdesk_set_status: ({ status }) => ({ status }),
       },
     });
     try {
@@ -127,10 +130,14 @@ describe("Core /deliver server, idempotency, unknown events, outages, and tool g
           text: "I would like to cancel please",
           status: "open",
         }),
-        orders_get: () => ({ order_id: "ord-out", customer: "cust-out", delivery_day: "tuesday", total: 3500 }),
+        orders_get: () => ({ order_id: "ord-out", customer: "cust-out", subscription_id: "sub-out", delivery_day: "tuesday", total: 3500 }),
+        orders_get_subscription: () => ({ subscription_id: "sub-out", customer: "cust-out", delivery_day: "tuesday", allergens: [] }),
         helpdesk_search: () => ({ ticket_ids: ["tkt-out"] }),
         kitchen_get_cutoffs: () => ({ tz: "Europe/Dublin", cutoffs: {} }),
         policy_list: () => ({ pages: [] }),
+        subscription_cancel: ({ subscription_id }) => ({ subscription_id, status: "cancelled" }),
+        helpdesk_reply: () => ({ ok: true }),
+        helpdesk_set_status: ({ status }) => ({ status }),
       },
     });
     try {
@@ -193,7 +200,11 @@ describe("Core /deliver server, idempotency, unknown events, outages, and tool g
   });
 
   it("handles approval.decided, refund.settled, and schedule.packing_report idempotently", async () => {
-    const ctx = await startTestApp();
+    const ctx = await startTestApp({
+      handlers: {
+        kitchen_file_packing_report: ({ week, summary }) => ({ week, summary, status: "filed" }),
+      },
+    });
     try {
       const a1 = await ctx.deliver({
         request_id: "req-ap-1",
