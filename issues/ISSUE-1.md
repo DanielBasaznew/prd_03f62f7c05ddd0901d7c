@@ -1,6 +1,6 @@
 # #1 Build core /deliver server, world client, idempotency, intake, deduplication, and security guards
 
-- State: open
+- State: closed (by the commit with the trailer "Issue: #1" that changes this line)
 - Order: larkspur-order-1
 - Run: 01a28e89-e888-718c-aa2a-b73f134764f4
 - Remote: https://github.com/DanielBasaznew/prd_03f62f7c05ddd0901d7c/issues/1
