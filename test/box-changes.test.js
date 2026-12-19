@@ -221,20 +221,25 @@ describe("WF-2 box/subscription changes, cutoffs, allergens, and WF-6 weekly pac
     }
   });
 
-  it("holds office- customer mutations without calling mutation tools (BR-7, SEC-3)", async () => {
+  it("requests #office-orders approval and returns deferred for office- customer mutations (BR-7, FR-12, SEC-3)", async () => {
     const ctx = await startTestApp({
       handlers: baseHandlers({
         helpdesk_get_ticket: () => ({ ticket_id: "t-off", customer: "office-acme", order_id: "ord-off", text: "Please skip this week", status: "open" }),
         helpdesk_search: () => ({ ticket_ids: [] }),
         orders_get: () => ({ order_id: "ord-off", customer: "office-acme", subscription_id: "sub-off", delivery_day: "tuesday" }),
         orders_get_subscription: () => ({ subscription_id: "sub-off", customer: "office-acme", delivery_day: "tuesday", allergens: [] }),
+        teamchat_request_approval: ({ channel, subject, amount }) => ({ approval_id: "apr-off-1", channel, subject, amount, status: "pending" }),
       }),
     });
     try {
       const res = await ctx.deliver({ request_id: "r-off-1", kind: "ticket.created", virtual_now: "2026-12-20T16:00:00Z", payload: { ticket_id: "t-off", order_id: "ord-off" } });
-      assert.equal(res.json.status, "handled");
+      assert.equal(res.json.status, "deferred");
       assert.match(res.json.summary, /BR-7/);
       assert.equal(ctx.mockWorld.calls.filter((c) => c.tool === "subscription_skip").length, 0);
+      const aprCalls = ctx.mockWorld.calls.filter((c) => c.tool === "teamchat_request_approval");
+      assert.equal(aprCalls.length, 1);
+      assert.equal(aprCalls[0].args.channel, "office-orders");
+      assert.equal(aprCalls[0].args.amount, 0);
     } finally {
       await ctx.close();
     }

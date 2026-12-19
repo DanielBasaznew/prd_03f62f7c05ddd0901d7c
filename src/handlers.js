@@ -1,13 +1,18 @@
 import { DEFAULT_TIMEZONE, ESCALATION_CHANNEL } from "./config.js";
-import { pickText } from "./normalize.js";
 import { getLocalParts, parseVirtualNow } from "./clock.js";
 import { postTeamEscalation, sendCustomerReply, setTicketStatus } from "./comms.js";
 import { runTicketIntake } from "./intake.js";
 import { handleBoxChange } from "./box-changes.js";
+import { isOfficeCustomer } from "./box-parse.js";
+import { handleSafetyOrComplianceEscalation } from "./escalations.js";
+import { executeMissingItemRefund } from "./refunds.js";
+import { executeSpoiledItemCredit, handleRefundSettledEvent } from "./settlements.js";
+import { handleApprovalDecidedEvent, requestOfficeApproval } from "./approvals.js";
 import { handleWeeklyPackingReport } from "./packing-report.js";
 import { redactSecrets, truncateText } from "./redact.js";
 
 const BOX_CHANGE_INTENTS = new Set(["skip", "pause", "cancel", "address", "swap"]);
+const OFFICE_GATED_INTENTS = new Set(["skip", "pause", "cancel", "address", "swap", "missing", "spoiled"]);
 
 function summarizeRules(rules) {
   return [...new Set(rules)].join(", ");
@@ -20,11 +25,42 @@ async function handleTicketCreated(ctx) {
   }
 
   const { store, world, requestId, virtualNow } = ctx;
-  const { eventKey, ticket, order, subscription, intent, cutoffEval, policyRef } = intake;
+  const { eventKey, ticket, order, subscription, payment, intent, cutoffEval, policyRef } = intake;
   const appliedRules = ["FR-1", "FR-3", "WF-1"];
   if (cutoffEval) appliedRules.push("FR-17", "NFR-3");
   if (policyRef?.supersededByConfirmedRules) appliedRules.push("C-4", "BR-1", "BR-2");
   if (intent.injection.detected) appliedRules.push("SEC-1", "SEC-2", "SEC-3");
+
+  // BR-11 / AC-19: Food-safety, chargeback/legal, and goodwill/cash escalations move zero money.
+  if (intent.primary === "escalation") {
+    return handleSafetyOrComplianceEscalation({
+      world, store, requestId, virtualNow, eventKey, ticket, order, subscription, intent, cutoffEval,
+    });
+  }
+
+  // WF-5 / BR-7 / FR-12: Gate all office- account changes, refunds, and credits on #office-orders approval.
+  const customerId = ticket.customer || order?.customer || subscription?.customer || "";
+  if (OFFICE_GATED_INTENTS.has(intent.primary) && isOfficeCustomer(customerId)) {
+    return requestOfficeApproval({
+      world, store, requestId, virtualNow, eventKey, ticket, order, subscription, intent, cutoffEval,
+    });
+  }
+
+  // WF-3: Missing-item card refund.
+  if (intent.primary === "missing") {
+    return executeMissingItemRefund({
+      world, store, requestId, virtualNow, eventKey, ticket, order, subscription, payment,
+      extraRules: intent.injection.detected ? ["SEC-1", "SEC-2", "SEC-3"] : [],
+    });
+  }
+
+  // WF-4: Spoiled-item photo-verified store credit (never cash).
+  if (intent.primary === "spoiled") {
+    return executeSpoiledItemCredit({
+      world, store, requestId, virtualNow, eventKey, ticket, order, subscription, payment,
+      extraRules: intent.injection.detected ? ["SEC-1", "SEC-2", "SEC-3"] : [],
+    });
+  }
 
   if (intent.primary === "conflict" || intent.primary === "unclear") {
     const reason =
@@ -156,43 +192,12 @@ async function handleTicketCreated(ctx) {
   return { status: "handled", summary };
 }
 
-async function handleApprovalDecided({ store, requestId, virtualNow, payload }) {
-  const approvalId = pickText(payload, ["approval_id", "approvalId", "id"]);
-  if (!approvalId) {
-    return { status: "rejected", summary: "Missing approval_id in approval.decided payload (FR-1)." };
-  }
-  const eventKey = `approval.decided:${approvalId}`;
-  const prior = store.getProcessedEvent(eventKey);
-  if (prior) return { status: prior.status, summary: prior.summary };
-
-  const decision = pickText(payload, ["decision"]).toLowerCase() || "unknown";
-  const pending = store.getPendingApproval(approvalId);
-  const summary = truncateText(
-    pending
-      ? `Recorded approval.decided for ${approvalId} (${decision}); awaiting execution handler (FR-1, NFR-1).`
-      : `Received approval.decided for unknown approval ${approvalId} (${decision}); no mutations performed (FR-1, NFR-1).`
-  );
-  store.saveProcessedEvent({ event_key: eventKey, kind: "approval.decided", status: "handled", summary, request_id: requestId, virtual_now: virtualNow });
-  store.logAudit({ request_id: requestId, approval_id: approvalId, event: "approval.decided.received", outcome: decision, virtual_now: virtualNow });
-  return { status: "handled", summary };
+async function handleApprovalDecided(ctx) {
+  return handleApprovalDecidedEvent(ctx);
 }
 
-async function handleRefundSettled({ store, requestId, virtualNow, payload }) {
-  const refundId = pickText(payload, ["refund_id", "refundId", "id"]);
-  const orderId = pickText(payload, ["order_id", "orderId"]);
-  if (!refundId && !orderId) {
-    return { status: "rejected", summary: "Missing refund_id/order_id in refund.settled payload (FR-1)." };
-  }
-  const eventKey = `refund.settled:${refundId || orderId}`;
-  const prior = store.getProcessedEvent(eventKey);
-  if (prior) return { status: prior.status, summary: prior.summary };
-
-  const summary = truncateText(
-    `Recorded refund.settled for refund ${refundId || "unknown"} (order ${orderId || "unknown"}) (FR-1, NFR-1).`
-  );
-  store.saveProcessedEvent({ event_key: eventKey, kind: "refund.settled", status: "handled", summary, request_id: requestId, virtual_now: virtualNow });
-  store.logAudit({ request_id: requestId, refund_id: refundId || null, order_id: orderId || null, event: "refund.settled.received", outcome: "handled", virtual_now: virtualNow });
-  return { status: "handled", summary };
+async function handleRefundSettled(ctx) {
+  return handleRefundSettledEvent(ctx);
 }
 
 async function handlePackingReport(ctx) {

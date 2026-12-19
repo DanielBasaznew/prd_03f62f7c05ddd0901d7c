@@ -34,6 +34,9 @@ describe("WF-1 intake, dedup/merge, ownership, security, policy/cutoffs, replies
         orders_get: () => ({ order: { order_id: "ord-1", customer: "cust-1", subscription_id: "sub-1", total: "3900" } }),
         orders_get_subscription: () => ({ subscription: { subscription_id: "sub-1", customer: "cust-1", delivery_day: "tuesday", allergens: ["nuts"] } }),
         payments_get: () => ({ paid: "3900", refunded: "0", credited: "0", remaining: "3900" }),
+        payments_refund: ({ order_id, amount }) => ({ refund_id: "ref-intake-1", order_id, amount, status: "pending" }),
+        helpdesk_reply: () => ({ ok: true }),
+        helpdesk_set_status: ({ status }) => ({ status }),
         helpdesk_search: () => ({ ids: ["tkt-1"] }),
       },
     });

@@ -65,15 +65,17 @@ async function finishTicket({ store, requestId, virtualNow, eventKey, ticket, or
     summary,
     virtual_now: virtualNow,
   });
-  store.saveProcessedEvent({
-    event_key: eventKey,
-    kind: "ticket.created",
-    status: "handled",
-    summary,
-    request_id: requestId,
-    virtual_now: virtualNow,
-    details: { intent, order_id: order?.id || null, subscription_id: subscription?.id || null, ...(details || {}) },
-  });
+  if (eventKey) {
+    store.saveProcessedEvent({
+      event_key: eventKey,
+      kind: "ticket.created",
+      status: "handled",
+      summary,
+      request_id: requestId,
+      virtual_now: virtualNow,
+      details: { intent, order_id: order?.id || null, subscription_id: subscription?.id || null, ...(details || {}) },
+    });
+  }
   store.logAudit({
     request_id: requestId,
     ticket_id: ticket.id,
@@ -104,16 +106,16 @@ async function handleMissingDetails(ctx, message, reason, ruleList) {
  * WF-2: Box and subscription changes (skip, pause, cancel, address, swap).
  */
 export async function handleBoxChange(ctx) {
-  const { world, store, requestId, virtualNow, eventKey, ticket, order, intent, cutoffEval, policyRef } = ctx;
+  const { world, store, requestId, virtualNow, eventKey, ticket, order, intent, cutoffEval, policyRef, approvalVerified = false, extraRules = [] } = ctx;
   let { subscription } = ctx;
   const action = intent.primary;
-  const rules = ["FR-1", "FR-3", "WF-1", "WF-2", "FR-17", "NFR-3", "BR-1", "BR-2"];
+  const rules = uniqueRules(["FR-1", "FR-3", "WF-1", "WF-2", "FR-17", "NFR-3", "BR-1", "BR-2", ...extraRules]);
   if (policyRef?.supersededByConfirmedRules) rules.push("C-4");
   if (intent.injection?.detected) rules.push("SEC-1", "SEC-2", "SEC-3");
 
-  // BR-7 / SEC-3: Never directly mutate office- customer accounts in WF-2.
+  // BR-7 / SEC-3: Never directly mutate office- customer accounts without verified approval.
   const customerId = ticket.customer || order?.customer || subscription?.customer || "";
-  if (isOfficeCustomer(customerId)) {
+  if (isOfficeCustomer(customerId) && !approvalVerified) {
     const heldRules = uniqueRules([...rules, "BR-7", "SEC-3"]);
     const summary = truncateText(`Held ${action} on office account ${customerId} (ticket ${ticket.id}) for #office-orders approval; zero mutations performed (${heldRules.join(", ")}).`);
     return finishTicket({

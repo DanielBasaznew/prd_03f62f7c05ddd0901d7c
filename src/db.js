@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS pending_refunds (
   settled_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS issued_credits (
+  credit_key TEXT PRIMARY KEY,
+  credit_id TEXT,
+  order_id TEXT NOT NULL,
+  ticket_id TEXT,
+  item_key TEXT,
+  amount INTEGER NOT NULL,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS weekly_packing_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   week TEXT NOT NULL,
@@ -232,6 +243,25 @@ export function openStateStore(stateDir) {
       return { ...row, params: row.params_json ? JSON.parse(row.params_json) : null };
     },
 
+    findPendingApprovalBySubject(subject) {
+      if (!subject) return null;
+      const row = db
+        .prepare(
+          "SELECT * FROM pending_approvals WHERE (ticket_id = ? OR order_id = ?) AND status = 'pending' ORDER BY created_at DESC LIMIT 1"
+        )
+        .get(subject, subject);
+      if (!row) return null;
+      return { ...row, params: row.params_json ? JSON.parse(row.params_json) : null };
+    },
+
+    updatePendingApprovalDecision({ approval_id, status, decision_by = null, decided_at = null }) {
+      db.prepare(
+        `UPDATE pending_approvals
+         SET status = ?, decision_by = COALESCE(?, decision_by), decided_at = COALESCE(?, decided_at)
+         WHERE approval_id = ?`
+      ).run(status, decision_by, decided_at, approval_id);
+    },
+
     savePendingRefund(row) {
       db.prepare(
         `INSERT OR REPLACE INTO pending_refunds
@@ -255,6 +285,63 @@ export function openStateStore(stateDir) {
       const row = db.prepare("SELECT * FROM pending_refunds WHERE refund_key = ? OR refund_id = ? OR order_id = ? ORDER BY created_at DESC LIMIT 1").get(refundKey, refundKey, refundKey);
       if (!row) return null;
       return { ...row, confirmation_sent: Boolean(row.confirmation_sent) };
+    },
+
+    getPendingRefundByRefundOrOrder(refundId, orderId) {
+      if (refundId) {
+        const byId = db.prepare("SELECT * FROM pending_refunds WHERE refund_id = ? OR refund_key = ? ORDER BY created_at DESC LIMIT 1").get(refundId, refundId);
+        if (byId) return { ...byId, confirmation_sent: Boolean(byId.confirmation_sent) };
+      }
+      if (orderId) {
+        const byOrder = db.prepare("SELECT * FROM pending_refunds WHERE order_id = ? ORDER BY created_at DESC LIMIT 1").get(orderId);
+        if (byOrder) return { ...byOrder, confirmation_sent: Boolean(byOrder.confirmation_sent) };
+      }
+      return null;
+    },
+
+    findPendingRefundsByOrder(orderId) {
+      if (!orderId) return [];
+      return db.prepare("SELECT * FROM pending_refunds WHERE order_id = ? ORDER BY created_at ASC").all(orderId).map((row) => ({
+        ...row,
+        confirmation_sent: Boolean(row.confirmation_sent),
+      }));
+    },
+
+    markRefundSettled({ refund_key, refund_id = null, confirmation_sent = true, settled_at = null }) {
+      db.prepare(
+        `UPDATE pending_refunds
+         SET settlement_status = 'settled',
+             refund_id = COALESCE(?, refund_id),
+             confirmation_sent = CASE WHEN ? = 1 THEN 1 ELSE confirmation_sent END,
+             settled_at = COALESCE(?, settled_at)
+         WHERE refund_key = ?`
+      ).run(refund_id, confirmation_sent ? 1 : 0, settled_at, refund_key);
+    },
+
+    saveIssuedCredit(row) {
+      db.prepare(
+        `INSERT OR REPLACE INTO issued_credits
+          (credit_key, credit_id, order_id, ticket_id, item_key, amount, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        row.credit_key,
+        row.credit_id ?? null,
+        row.order_id,
+        row.ticket_id ?? null,
+        row.item_key ?? null,
+        row.amount,
+        row.reason ? redactSecrets(row.reason) : null,
+        nowIso(row.virtual_now)
+      );
+    },
+
+    getIssuedCredit(creditKey) {
+      return db.prepare("SELECT * FROM issued_credits WHERE credit_key = ?").get(creditKey) ?? null;
+    },
+
+    findIssuedCreditsByOrder(orderId) {
+      if (!orderId) return [];
+      return db.prepare("SELECT * FROM issued_credits WHERE order_id = ? ORDER BY created_at ASC").all(orderId);
     },
 
     listWeeklyPackingEvents(week) {
